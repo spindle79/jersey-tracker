@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+
+# macOS
+.DS_Store
+
+# Model weights — reproducible via download, too big to track
+*.pt
+*.onnx
+
+# Source videos — very large, not distributable
+data/clips/*.mp4
+data/clips/*.mov
+data/clips/*.MP4
+data/clips/*.MOV
+
+# Generated pipeline outputs — all derivable from source + code
+data/detections/*.jsonl
+data/detections/*.json
+data/detections/ocr_crops/
+data/detections/chunks/
+data/outputs/
+data/events/
+data/logs/
+
+# Calibration is per-match and usually worth keeping — but the raw
+# match-specific files shouldn't leak into shared branches. Track
+# only templates and example configs.
+data/calibration/*.json
+!data/calibration/example.json
+
+# Editor / tooling
+.idea/
+.vscode/
+*.swp
+*.swo

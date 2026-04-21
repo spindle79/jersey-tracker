@@ -1,0 +1,58 @@
+# jersey-tracker dependencies
+# Tested with Python 3.10+. On Apple Silicon (M-series), PyTorch will
+# automatically use the MPS (Metal Performance Shaders) backend for GPU
+# acceleration. No extra install needed.
+
+# Core deep learning + detection
+# 8.4.x adds YOLO26 support (released Jan 2026). 8.3.x was YOLO11-only.
+# If this upgrade bumps numpy past 2.0 at install time, re-pin with:
+#   pip install 'numpy<2.0' 'opencv-python-headless<4.11' 'tifffile<2025'
+ultralytics>=8.4.34          # YOLO26 + YOLO11 + built-in ByteTrack tracker
+lapx>=0.5.2                  # linear-assignment solver used by ByteTrack
+torch>=2.4.0                 # PyTorch with MPS support on macOS
+torchvision>=0.19.0
+
+# Video / image processing
+opencv-python>=4.10.0
+# Pin numpy below 2.0 because ultralytics 8.3.40 on darwin requires it.
+# easyocr pulls scikit-image as a transitive dep which will happily upgrade
+# numpy to 2.x if unpinned here — which breaks ultralytics at import time.
+numpy>=1.26,<2.0
+pillow>=10.0.0
+
+# Data handling
+pyyaml>=6.0
+tqdm>=4.66.0
+scikit-learn>=1.5.0          # K-means for team-color clustering
+
+# Jersey OCR (stage 3). Two backends supported:
+#
+#   parseq (default, recommended)
+#     PARSeq (ECCV 2022) is a transformer-based scene-text recognizer that
+#     substantially outperforms CRNN-based OCR on short stylized text like
+#     jersey numbers. Loaded via torch.hub; only needs the two libraries
+#     below to be importable. Runs on MPS on Apple Silicon.
+#
+#   easyocr (legacy / A/B comparison)
+#     CRNN + CRAFT detector. Fall back with --backend easyocr.
+#
+# PARSeq's torch.hub entrypoint imports strhub.models.parseq.system which
+# requires these three libs. timm provides the visual backbone, lightning
+# provides LightningModule (used for hparams), and nltk is used for
+# edit_distance in strhub.models.base (just the function, no data
+# downloads needed).
+timm>=1.0.7
+pytorch_lightning>=2.3.0
+nltk>=3.8.0
+
+# Kept for --backend easyocr. easyocr's gpu=True will use CUDA when
+# available and fall back to CPU on macOS (it doesn't target MPS directly).
+easyocr>=1.7.1
+
+# easyocr pulls opencv-python-headless directly and tifffile transitively
+# via scikit-image. Recent releases of both are built against numpy 2's C
+# ABI and refuse to load with numpy 1.x — which breaks ultralytics on
+# darwin. Pin to the last numpy-1.x-compatible lines.
+opencv-python-headless>=4.10,<4.11
+tifffile<2025
+# paddleocr>=2.7.0           # alternative OCR backend (not currently used)

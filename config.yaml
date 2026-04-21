@@ -1,0 +1,69 @@
+# jersey-tracker configuration
+#
+# Edit this file to point at your match video and describe the target player.
+
+# ---------------------------------------------------------------------------
+# Input source
+# ---------------------------------------------------------------------------
+source:
+  # Full path to the match video. For the dual-camera Veo export the frame is
+  # 2048x2048 with the two cameras stacked top/bottom.
+  video: "data/clips/full_match.mp4"
+  # Set to "dual" if the frame contains two cameras stacked vertically
+  # (top half = camera A, bottom half = camera B). Use "single" for a normal
+  # single-view video (e.g. the director cut).
+  layout: "dual"
+
+# ---------------------------------------------------------------------------
+# Who are we tracking?
+# ---------------------------------------------------------------------------
+target_player:
+  jersey_number: 15
+  team: "home"           # must match a key under `teams` below
+
+teams:
+  home:
+    display_name: "Home"
+    # Dominant color of the home jersey. Used for team classification and
+    # eventually for on-screen labels. Accepts HTML color names or hex.
+    jersey_color: "#1f8a3a"   # green
+  away:
+    display_name: "Opponent"
+    jersey_color: "#c0392b"   # red
+
+# ---------------------------------------------------------------------------
+# Detection + tracking
+# ---------------------------------------------------------------------------
+detection:
+  # Model weights. Will be downloaded into data/models/ on first run.
+  # YOLO26 (released Jan 2026) has ProgLoss + STAL which specifically
+  # improves small-object recall — helpful for distant players on the
+  # top-camera half where each player is ~30-60px tall.
+  #   yolo26n.pt  - fastest, lower accuracy (good for CPU / quick tests)
+  #   yolo26s.pt  - small, good balance
+  #   yolo26m.pt  - medium, recommended for M5 Max
+  #   yolo26l.pt  - large, highest quality (slower)
+  # (yolo11* also still supported; swap back if yolo26 has issues.)
+  model: "yolo26m.pt"
+  # Only keep detections of class "person" at or above this confidence.
+  confidence_threshold: 0.35
+  # Inference image size. YOLO11 accepts rectangular input; 1280 gives small
+  # players enough pixels to be detected.
+  imgsz: 1280
+  # Process every Nth frame. 30fps video -> fps_sample=5 means detect at 6fps,
+  # which is plenty for tracking continuity.
+  fps_sample: 5
+
+tracking:
+  tracker_cfg: "bytetrack.yaml"   # built-in Ultralytics ByteTrack config
+  # If two detections of the same track are more than this many frames apart,
+  # treat them as separate tracks (helps after occlusions).
+  max_track_gap_frames: 60
+
+# ---------------------------------------------------------------------------
+# Output paths
+# ---------------------------------------------------------------------------
+output:
+  detections_jsonl: "data/detections/detections.jsonl"
+  preview_video:    "data/outputs/preview_annotated.mp4"
+  highlight_dir:    "data/outputs/highlights"

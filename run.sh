@@ -129,6 +129,156 @@ case "$cmd" in
         --dump-crops-dir "data/detections/ocr_crops/$backend"
     ;;
 
+  # -------------------------------------------------------------------------
+  # v0 gameplay-analysis pipeline (stages A, B, B.5, C, D, F3)
+  #
+  # These commands are additive to the single-player pipeline above; they use
+  # their own output files (ball.jsonl, pitch_tracks.jsonl, possession.jsonl,
+  # tactical.mp4) so running them won't clobber detections.jsonl /
+  # team_labels.json / jersey_numbers.json.
+  #
+  # Typical flow (first time on a new match):
+  #   ./run.sh v0-lens                      # interactive — click points along straight lines (lens calib)
+  #   ./run.sh v0-calibrate                 # interactive — click pitch keypoints (on undistorted view)
+  #   ./run.sh v0-test                      # run on test clip end-to-end
+  #   open data/outputs/tactical.mp4        # eyeball the top-down view
+  #
+  # Veo-camera shortcut (skips both interactive steps):
+  #   ./run.sh v0-veo data/calibration/veo_raw.json
+  #   # (optional) edit data/calibration/match.json to fill in periods + GK colors
+  #   ./run.sh v0-test
+  # -------------------------------------------------------------------------
+
+  v0-lens)
+    # Stage A.0 — lens self-calibration. Click 5+ points along known-
+    # straight pitch lines (touchlines, midline) so we can fit fisheye
+    # K, D and remove lens distortion. Writes K, D into match.json under
+    # cameras.{top,bot}.lens. Run BEFORE v0-calibrate so the keypoint
+    # clicker shows the undistorted view.
+    input="${2:-data/clips/full_match.mp4}"
+    model="${3:-fisheye}"
+    "$PY" scripts/calibrate_lens.py --config config.yaml --video "$input" --model "$model"
+    ;;
+
+  v0-calibrate)
+    # Stage A — interactive. Opens a window for clicking pitch keypoints on
+    # each camera half, then prompts for period boundaries + GK colors.
+    # Writes data/calibration/match.json. If a lens calib already exists
+    # (from `v0-lens`), the click view will be undistorted automatically.
+    input="${2:-data/clips/full_match.mp4}"
+    "$PY" scripts/calibrate_match.py --config config.yaml --video "$input"
+    ;;
+
+  v0-undistort-preview)
+    # Sanity-check: render raw | undistorted side-by-side using the lens
+    # intrinsics currently in match.json. Lets you eyeball whether touchlines
+    # go straight. Write data/outputs/undistort_preview.jpg.
+    #   ./run.sh v0-undistort-preview              # defaults (t=5s, alpha=0.3)
+    #   ./run.sh v0-undistort-preview 180 0        # t=180s, alpha=0 (crop to valid)
+    frame_sec="${2:-5}"
+    alpha="${3:-0.3}"
+    "$PY" scripts/preview_undistort.py \
+        --config config.yaml \
+        --frame-sec "$frame_sec" \
+        --alpha "$alpha"
+    ;;
+
+  v0-veo)
+    # Stage A alternative — build match.json from Veo's factory calibration
+    # JSON (scraped from the Veo network tab). No clicking required. Fills
+    # in K, 14-coef rational D, per-lens extrinsics, and the per-camera
+    # homography from the known pitch dimensions. Default path looks at
+    # data/calibration/veo_raw.json; pass an explicit path as $2.
+    veo_json="${2:-data/calibration/veo_raw.json}"
+    input="${3:-data/clips/full_match.mp4}"
+    if [ ! -f "$veo_json" ]; then
+      echo "ERROR: Veo calibration JSON not found at $veo_json" >&2
+      echo "Scrape it from the Veo app's network tab and save it there first." >&2
+      exit 1
+    fi
+    "$PY" scripts/parse_veo_calib.py \
+        --config config.yaml \
+        --veo-json "$veo_json" \
+        --video "$input"
+    echo
+    echo "match.json written from Veo calibration. Next:"
+    echo "  ./run.sh v0-test    # (optional) edit match.json first to fill in periods + GK colors"
+    ;;
+
+  v0-detect)
+    # Stage B on the 2-minute test clip — detects persons AND ball with a
+    # single YOLO call (classes=[0, 32]). Emits detections.jsonl + ball.jsonl.
+    # Uses the nano model for speed; swap to yolo26m.pt for quality.
+    "$PY" scripts/detect_track.py \
+        --config config.yaml \
+        --input data/clips/test_clip_120s.mp4 \
+        --model yolo26n.pt \
+        --imgsz 960 \
+        --fps-sample 5 \
+        --with-ball \
+        --preview
+    ;;
+
+  v0-detect-full)
+    # Stage B on the full match. Uses the config-default model (yolo26m).
+    "$PY" scripts/detect_track.py --config config.yaml --with-ball
+    ;;
+
+  v0-ball)
+    # Stage B.5 — Kalman-smooth the sparse ball.jsonl into ball_smoothed.jsonl.
+    "$PY" scripts/ball_track.py --config config.yaml
+    ;;
+
+  v0-project)
+    # Stage C — apply per-camera homography; project persons + ball into
+    # pitch meters. Requires `v0-calibrate` to have run first.
+    "$PY" scripts/project_to_pitch.py --config config.yaml
+    ;;
+
+  v0-possession)
+    # Stage D — attribute per-frame possession + smooth.
+    "$PY" scripts/possession.py --config config.yaml
+    ;;
+
+  v0-tactical)
+    # Stage F3 — render tactical.mp4 top-down view.
+    "$PY" scripts/tactical_view.py --config config.yaml
+    ;;
+
+  v0-test)
+    # Full v0 slice on the 2-minute test clip. Assumes v0-calibrate already
+    # ran (calibration is interactive and can't be chained). Stops and
+    # explains if the calibration file is missing.
+    if [ ! -f "data/calibration/match.json" ]; then
+      echo
+      echo "ERROR: data/calibration/match.json not found."
+      echo "Run ./run.sh v0-calibrate first (it's interactive — click pitch keypoints)."
+      exit 1
+    fi
+    "$0" v0-detect
+    "$0" v0-ball
+    "$0" v0-project
+    "$0" v0-possession
+    "$0" v0-tactical
+    echo
+    echo "v0-test done. Output: data/outputs/tactical.mp4"
+    ;;
+
+  v0)
+    # Full v0 slice on the full match video. Same prerequisites as v0-test.
+    if [ ! -f "data/calibration/match.json" ]; then
+      echo "ERROR: data/calibration/match.json not found. Run ./run.sh v0-calibrate first."
+      exit 1
+    fi
+    "$0" v0-detect-full
+    "$0" v0-ball
+    "$0" v0-project
+    "$0" v0-possession
+    "$0" v0-tactical
+    echo
+    echo "v0 done. Output: data/outputs/tactical.mp4"
+    ;;
+
   clean)
     rm -rf data/outputs/* data/detections/*
     echo "cleaned data/outputs and data/detections"
@@ -145,7 +295,7 @@ case "$cmd" in
     ;;
 
   help|*)
-    cat <<EOF
+    cat <<'EOF'
 jersey-tracker — local soccer video analysis
 
 Commands:
@@ -164,6 +314,27 @@ Commands:
   ./run.sh ocr-debug  same as ocr + dump every crop to disk for inspection
   ./run.sh clean      remove outputs
 
+v0 gameplay analysis pipeline (see GAMEPLAY_ANALYSIS.md):
+  ./run.sh v0-lens [video] [model]
+                             interactive — click points along straight pitch lines
+                             to fit fisheye K, D (default model: fisheye)
+  ./run.sh v0-calibrate      interactive — click pitch keypoints, set periods
+  ./run.sh v0-veo [veo.json] [video]
+                             non-interactive — build match.json from Veo's
+                             factory calibration JSON (skips both v0-lens
+                             and v0-calibrate; uses 14-coef rational lens model)
+  ./run.sh v0-undistort-preview [t_sec] [alpha]
+                             render raw | undistorted side-by-side for a frame
+                             (sanity-check that touchlines go straight)
+  ./run.sh v0-detect         person + ball detection on test clip (yolo26n)
+  ./run.sh v0-detect-full    person + ball detection on full match
+  ./run.sh v0-ball           Kalman-smooth ball detections
+  ./run.sh v0-project        project persons + ball to pitch meters
+  ./run.sh v0-possession     attribute per-frame possession + smooth
+  ./run.sh v0-tactical       render top-down tactical.mp4
+  ./run.sh v0-test           chain detect→ball→project→possession→tactical on test clip
+  ./run.sh v0                same, on full match (after v0-calibrate)
+
 First-time setup on a fresh Mac:
   1. ./run.sh setup
   2. Point config.yaml at your match video
@@ -172,6 +343,8 @@ First-time setup on a fresh Mac:
   5. ./run.sh classify    # assign home / away / sideline labels
   6. ./run.sh ocr         # OCR jersey numbers on home-team tracks
   7. ./run.sh full        # process full match
+  8. ./run.sh v0-calibrate && ./run.sh v0-test
+                           # run the gameplay-analysis v0 slice
 EOF
     ;;
 esac

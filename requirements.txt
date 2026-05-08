@@ -24,6 +24,8 @@ pillow>=10.0.0
 pyyaml>=6.0
 tqdm>=4.66.0
 scikit-learn>=1.5.0          # K-means for team-color clustering
+scipy>=1.12.0                # least_squares for lens self-calibration
+pyarrow>=15.0.0              # Parquet IO for per-frame stage outputs (trackio.py)
 
 # Jersey OCR (stage 3). Two backends supported:
 #

@@ -13,29 +13,25 @@ venv/
 *.pt
 *.onnx
 
-# Source videos — very large, not distributable
-data/clips/*.mp4
-data/clips/*.mov
-data/clips/*.MP4
-data/clips/*.MOV
-
-# Generated pipeline outputs — all derivable from source + code
-data/detections/*.jsonl
-data/detections/*.json
-data/detections/ocr_crops/
-data/detections/chunks/
-data/outputs/
-data/events/
-data/logs/
-
-# Calibration is per-match and usually worth keeping — but the raw
-# match-specific files shouldn't leak into shared branches. Track
-# only templates and example configs.
-data/calibration/*.json
+# data/ — by default, every match-specific input/output stays out of the
+# repo. Whitelist exceptions explicitly with `!path` so the structure is
+# documentable but the actual bytes don't leak.
+data/*
+!data/.gitkeep
+!data/calibration/
+data/calibration/*
 !data/calibration/example.json
+
+# Saved Veo session pages and other vendor-proprietary HTML / asset
+# bundles. Veo's content is theirs; the per-match HTML also contains
+# identifying info about youth teams.
+veo-site/
 
 # Editor / tooling
 .idea/
 .vscode/
 *.swp
 *.swo
+
+# Local Claude / AI agent settings (per-machine, not portable)
+.claude/settings.local.json

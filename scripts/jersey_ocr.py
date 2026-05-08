@@ -544,7 +544,7 @@ def vote_number(track: TrackReads, min_votes: int,
 def run(
     detections_path: Path,
     labels_path: Path,
-    video_path: Path,
+    video_path: Path | dict[str, Path],
     output_path: Path,
     target_team: str,
     min_samples: int,
@@ -574,10 +574,24 @@ def run(
     if dump_crops_dir:
         dump_crops_dir.mkdir(parents=True, exist_ok=True)
 
-    cap = cv2.VideoCapture(str(video_path))
-    if not cap.isOpened():
-        raise RuntimeError(f"Could not open {video_path}")
-    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    # Per-lens mode: accept {cam_name: path}; legacy single-video: a Path.
+    if isinstance(video_path, dict):
+        caps: dict[str, cv2.VideoCapture] = {}
+        for name, p in video_path.items():
+            cap = cv2.VideoCapture(str(p))
+            if not cap.isOpened():
+                raise RuntimeError(f"Could not open {p}")
+            caps[name] = cap
+        any_cap = next(iter(caps.values()))
+        total_frames = int(any_cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        single_cap_mode = False
+    else:
+        cap = cv2.VideoCapture(str(video_path))
+        if not cap.isOpened():
+            raise RuntimeError(f"Could not open {video_path}")
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        caps = {"__single__": cap}
+        single_cap_mode = True
 
     ocr: OCRBackend
     if backend == "easyocr":
@@ -599,13 +613,34 @@ def run(
     for target in target_frames:
         if target >= total_frames:
             continue
-        cap.set(cv2.CAP_PROP_POS_FRAMES, target)
-        ok, frame = cap.read()
-        if not ok:
-            continue
         visited += 1
+        frame_cache: dict[str, np.ndarray] = {}
         for s in plan[target]:
-            crop = back_of_jersey_crop(frame, s.frame_bbox)
+            if single_cap_mode:
+                frame = frame_cache.get("__single__")
+                if frame is None:
+                    cap = caps["__single__"]
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, target)
+                    ok, frame = cap.read()
+                    if not ok:
+                        continue
+                    frame_cache["__single__"] = frame
+                crop_box = s.frame_bbox
+            else:
+                frame = frame_cache.get(s.camera)
+                if frame is None:
+                    pcap = caps.get(s.camera)
+                    if pcap is None:
+                        continue
+                    pcap.set(cv2.CAP_PROP_POS_FRAMES, target)
+                    ok, frame = pcap.read()
+                    if not ok:
+                        continue
+                    frame_cache[s.camera] = frame
+                # In per_lens mode, bbox == camera-local. Fall back to
+                # frame_bbox if a future schema variant has only that field.
+                crop_box = getattr(s, "bbox", None) or s.frame_bbox
+            crop = back_of_jersey_crop(frame, crop_box)
             if crop is None:
                 continue
             reads = ocr.read_number(crop)
@@ -618,7 +653,8 @@ def run(
                 cv2.imwrite(str(dump_crops_dir / fn), crop)
         if visited % 50 == 0:
             print(f"  visited {visited}/{len(target_frames)} frames")
-    cap.release()
+    for _cap in caps.values():
+        _cap.release()
     print(f"Done OCRing ({visited} frames).")
 
     # Funnel (parseq backend only, other backends don't track these counters)
@@ -660,7 +696,13 @@ def main() -> int:
     p.add_argument("--config", type=Path, default=Path("config.yaml"))
     p.add_argument("--detections", type=Path, default=None)
     p.add_argument("--labels", type=Path, default=None)
-    p.add_argument("--video", type=Path, default=None)
+    p.add_argument("--video", type=Path, default=None,
+                   help="stacked/single: source video. per_lens: LEFT video.")
+    p.add_argument("--video-right", type=Path, default=None, dest="video_right",
+                   help="per_lens: RIGHT-lens video.")
+    p.add_argument("--layout", default=None,
+                   choices=[None, "dual", "single", "per_lens"],
+                   help="override source.layout")
     p.add_argument("--output", type=Path, default=None)
     p.add_argument("--teams", default=None,
                    help="'home', 'away', or 'all'. Default: target_player.team from config.")
@@ -697,7 +739,17 @@ def main() -> int:
     detections_path = args.detections or resolve(cfg["output"]["detections_jsonl"])
     labels_path     = args.labels     or resolve(
         str(Path(cfg["output"]["detections_jsonl"]).parent / "team_labels.json"))
-    video_path      = args.video      or resolve(cfg["source"]["video"])
+    source_cfg = cfg.get("source", {})
+    layout = args.layout or source_cfg.get("layout", "dual")
+    if layout == "per_lens":
+        left_path  = args.video or resolve(source_cfg.get("video_left",
+                                                          source_cfg.get("video", "")))
+        right_path = args.video_right or resolve(source_cfg.get("video_right", ""))
+        if not Path(right_path).exists():
+            sys.exit(f"[jersey_ocr] per_lens requires --video-right (got {right_path})")
+        video_path: Path | dict[str, Path] = {"top": Path(left_path), "bot": Path(right_path)}
+    else:
+        video_path = args.video or resolve(source_cfg["video"])
     output_path     = args.output     or resolve(
         str(Path(cfg["output"]["detections_jsonl"]).parent / "jersey_numbers.json"))
 

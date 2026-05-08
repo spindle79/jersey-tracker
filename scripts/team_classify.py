@@ -322,7 +322,7 @@ def build_sample_plan(
 
 def classify_tracks(
     detections_path: Path,
-    video_path: Path,
+    video_path: Path | dict[str, Path],
     palette: TeamPalette,
     min_samples: int,
     max_samples: int,
@@ -344,14 +344,44 @@ def classify_tracks(
         print(f"Tracks qualifying for classification: {len(tracks_in_plan)}")
         print(f"Frames to visit:                      {len(plan)}")
 
-    # Open video, walk sequentially
-    cap = cv2.VideoCapture(str(video_path))
-    if not cap.isOpened():
-        raise RuntimeError(f"Could not open {video_path}")
-    fh = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    fw = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    # Open video(s). Per-lens mode passes a dict {cam_name: path}; stacked
+    # dual/single passes a single Path which we treat as "same video for
+    # every camera" — the existing behavior.
+    if isinstance(video_path, dict):
+        video_paths = video_path
+    else:
+        video_paths = {"__single__": video_path}
+    caps: dict[str, cv2.VideoCapture] = {}
+    cap_dims: dict[str, tuple[int, int, int]] = {}
+    for name, path in video_paths.items():
+        cap = cv2.VideoCapture(str(path))
+        if not cap.isOpened():
+            raise RuntimeError(f"Could not open {path}")
+        cap_dims[name] = (
+            int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)),
+            int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)),
+            int(cap.get(cv2.CAP_PROP_FRAME_COUNT)),
+        )
+        caps[name] = cap
+    # Derive fallback dims + total from whichever cap we have (prefer `top`)
+    any_cap = caps.get("top") or caps.get("__single__") or next(iter(caps.values()))
+    fh = int(any_cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    fw = int(any_cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    total = int(any_cap.get(cv2.CAP_PROP_FRAME_COUNT))
     frame_shape = (fh, fw)
+
+    def _read_frame(target_frame: int, camera: str) -> np.ndarray | None:
+        """Jump to `target_frame` in the video responsible for `camera`
+        and return the decoded BGR frame."""
+        if "__single__" in caps:
+            cap = caps["__single__"]
+        else:
+            cap = caps.get(camera)
+            if cap is None:
+                return None
+        cap.set(cv2.CAP_PROP_POS_FRAMES, target_frame)
+        ok, frame = cap.read()
+        return frame if ok else None
 
     # Per-track accumulator of (label, confidence, mean_lab)
     samples_by_track: dict[tuple[str, int], list[tuple[str, float, np.ndarray]]] = \
@@ -364,20 +394,40 @@ def classify_tracks(
     for target in target_frames:
         if target >= total:
             continue
-        cap.set(cv2.CAP_PROP_POS_FRAMES, target)
-        ok, frame = cap.read()
-        if not ok:
-            continue
         visited += 1
+        # Cache per-(target_frame, camera) frames so multiple detections on
+        # the same (frame, camera) don't re-seek.
+        frame_cache: dict[str, np.ndarray] = {}
         for s in plan[target]:
             key = (s.camera, s.track_id)
-            on_field = feet_on_grass(frame, s.frame_bbox)
+            frame = frame_cache.get(s.camera)
+            if frame is None:
+                frame = _read_frame(target, s.camera)
+                if frame is None:
+                    continue
+                # For per_lens the per-camera frame IS the per-camera image,
+                # so slicing uses `bbox` not `frame_bbox`. We pick whichever
+                # is camera-local — `bbox` if present, else fall back to
+                # frame_bbox.
+                frame_cache[s.camera] = frame
+            # In per-lens mode detections are camera-local via bbox. In
+            # stacked dual, `frame_bbox` is full-frame and the slicing logic
+            # expects that. Pick the field that matches the video we read:
+            # if we read a single stacked video, use frame_bbox; per-lens
+            # caps give us camera-local frames, so use bbox.
+            if "__single__" in caps:
+                crop_box = s.frame_bbox
+                box_for_grass = s.frame_bbox
+                shape_for_torso = frame_shape
+            else:
+                crop_box = s.bbox if hasattr(s, "bbox") and s.bbox else s.frame_bbox
+                box_for_grass = crop_box
+                shape_for_torso = frame.shape[:2]
+            on_field = feet_on_grass(frame, box_for_grass)
             onfield_by_track[key][0 if on_field else 1] += 1
             if not on_field:
-                # Still record the sample (no classification) so we can see
-                # the split in stats, but don't use it for classification.
                 continue
-            slc = torso_slice(s.frame_bbox, frame_shape)
+            slc = torso_slice(crop_box, shape_for_torso)
             if slc is None:
                 continue
             tx1, ty1, tx2, ty2 = slc
@@ -389,7 +439,8 @@ def classify_tracks(
             samples_by_track[key].append((label, conf, lab))
         if verbose and visited % 100 == 0:
             print(f"  visited {visited}/{len(target_frames)} frames")
-    cap.release()
+    for cap in caps.values():
+        cap.release()
     if verbose:
         print(f"Done walking video ({visited} frames visited).")
         on_count  = sum(1 for v in onfield_by_track.values() if v[0] >= v[1])
@@ -522,7 +573,13 @@ def main() -> int:
     p.add_argument("--detections", type=Path, default=None,
                    help="Override config output.detections_jsonl")
     p.add_argument("--video", type=Path, default=None,
-                   help="Override config source.video")
+                   help="Override config source.video (stacked / single) OR "
+                        "source.video_left (per_lens)")
+    p.add_argument("--video-right", type=Path, default=None, dest="video_right",
+                   help="per_lens: RIGHT-lens video. Required when layout=per_lens.")
+    p.add_argument("--layout", default=None,
+                   choices=[None, "dual", "single", "per_lens"],
+                   help="Override source.layout")
     p.add_argument("--output", type=Path, default=None,
                    help="team_labels.json path (default: data/detections/team_labels.json)")
     p.add_argument("--min-samples", type=int, default=5,
@@ -545,7 +602,17 @@ def main() -> int:
         return p_ if p_.is_absolute() else (root / p_)
 
     detections_path = args.detections or resolve(Path(cfg["output"]["detections_jsonl"]))
-    video_path      = args.video      or resolve(Path(cfg["source"]["video"]))
+    source_cfg = cfg.get("source", {})
+    layout = args.layout or source_cfg.get("layout", "dual")
+    if layout == "per_lens":
+        left_path  = args.video or resolve(Path(source_cfg.get("video_left",
+                                                               source_cfg.get("video", ""))))
+        right_path = args.video_right or resolve(Path(source_cfg.get("video_right", "")))
+        if not right_path.exists():
+            sys.exit(f"[team_classify] per_lens requires --video-right (got {right_path})")
+        video_path: Path | dict[str, Path] = {"top": left_path, "bot": right_path}
+    else:
+        video_path = args.video or resolve(Path(source_cfg["video"]))
     output_path     = args.output     or (detections_path.parent / "team_labels.json")
 
     palette = TeamPalette.from_config(cfg)
@@ -571,15 +638,22 @@ def main() -> int:
             Path(cfg["output"].get("preview_video", "data/outputs/preview_annotated.mp4"))
         ).with_name("preview_team.mp4")
         fps_sample = int(cfg["detection"].get("fps_sample", 5))
-        render_team_preview(
-            detections_path=detections_path,
-            video_path=video_path,
-            labels=labels,
-            palette=palette,
-            output_path=preview_out,
-            fps_sample=fps_sample,
-            max_frames=args.preview_max_frames,
-        )
+        # Preview currently renders a single video (stacked/single layouts).
+        # For per_lens we'd need a concat preview like detect_track.py does;
+        # skip with a note for now — classification output is unaffected.
+        if isinstance(video_path, dict):
+            print("[team_classify] --preview is not yet wired up for per_lens; "
+                  "skipping (team_labels.json was written correctly).")
+        else:
+            render_team_preview(
+                detections_path=detections_path,
+                video_path=video_path,
+                labels=labels,
+                palette=palette,
+                output_path=preview_out,
+                fps_sample=fps_sample,
+                max_frames=args.preview_max_frames,
+            )
 
     return 0
 

@@ -9,10 +9,16 @@ source:
   # Full path to the match video. For the dual-camera Veo export the frame is
   # 2048x2048 with the two cameras stacked top/bottom.
   video: "data/clips/full_match.mp4"
-  # Set to "dual" if the frame contains two cameras stacked vertically
-  # (top half = camera A, bottom half = camera B). Use "single" for a normal
-  # single-view video (e.g. the director cut).
+  # Layout:
+  #   "dual"     — stacked 2048×2048 per-match export (legacy; top half =
+  #                camera A, bottom half = camera B)
+  #   "single"   — single-camera video (e.g. the director cut)
+  #   "per_lens" — two separate 4K per-lens mp4s. Set video_left/video_right
+  #                below; the `video` field is ignored.
   layout: "dual"
+  # per_lens layout only: native 4K per-lens sources.
+  video_left:  "data/clips/full_match_left.mp4"
+  video_right: "data/clips/full_match_right.mp4"
 
 # ---------------------------------------------------------------------------
 # Who are we tracking?
@@ -61,9 +67,68 @@ tracking:
   max_track_gap_frames: 60
 
 # ---------------------------------------------------------------------------
+# Ball detection (Stage B)
+# ---------------------------------------------------------------------------
+# When detect_track.py is invoked with --with-ball, COCO class 32
+# (sports ball) is added to the YOLO call. Ball detections go into a
+# separate jsonl so the person-tracking path stays untouched.
+ball_detection:
+  # COCO class index for "sports ball". Kept here in case a future model
+  # remaps class indices.
+  class_id: 32
+  # Ball is small + often low-contrast against grass. Lower threshold
+  # than persons, then rely on Kalman smoothing to reject outliers.
+  confidence_threshold: 0.15
+  # Same cadence as person detection (decision 5 in GAMEPLAY_ANALYSIS.md).
+  # Keep in sync with detection.fps_sample unless one pass genuinely needs
+  # more frequent ball samples.
+  fps_sample: 5
+
+# ---------------------------------------------------------------------------
+# Pitch geometry (used by calibrate_match.py + project_to_pitch.py)
+# ---------------------------------------------------------------------------
+# 11-a-side youth pitch. Overrideable per-match via calibrate_match.py's
+# prompts, which write the resolved values into data/calibration/match.json.
+pitch:
+  length_m: 100.0
+  width_m: 64.0
+
+# ---------------------------------------------------------------------------
+# Possession attribution (Stage D)
+# ---------------------------------------------------------------------------
+possession:
+  # A player is "on the ball" if within this distance in meters.
+  on_ball_distance_m: 2.0
+  # Contested if two players of different teams are both within this distance.
+  contested_distance_m: 3.0
+  # Loose ball if nearest player is farther than this.
+  loose_distance_m: 5.0
+  # Temporal smoothing: median-filter the per-frame possession over this many
+  # seconds to kill flicker from noisy ball detections.
+  smoothing_window_s: 1.0
+
+# ---------------------------------------------------------------------------
+# Tactical top-down view (Stage F3)
+# ---------------------------------------------------------------------------
+tactical:
+  # Output canvas size in pixels (width, height). The pitch drawing scales
+  # to fit with a small margin.
+  size: [1000, 640]
+  # FPS of the output video. The underlying sample rate is
+  # detection.fps_sample; the writer just repeats frames if output_fps
+  # is higher.
+  output_fps: 30
+
+# ---------------------------------------------------------------------------
 # Output paths
 # ---------------------------------------------------------------------------
 output:
-  detections_jsonl: "data/detections/detections.jsonl"
-  preview_video:    "data/outputs/preview_annotated.mp4"
-  highlight_dir:    "data/outputs/highlights"
+  detections_jsonl:     "data/detections/detections.jsonl"
+  ball_jsonl:           "data/detections/ball.jsonl"
+  ball_smoothed_jsonl:  "data/detections/ball_smoothed.jsonl"
+  pitch_tracks_jsonl:   "data/detections/pitch_tracks.jsonl"
+  possession_jsonl:     "data/events/possession.jsonl"
+  calibration_json:     "data/calibration/match.json"
+  preview_video:        "data/outputs/preview_annotated.mp4"
+  tactical_video:       "data/outputs/tactical.mp4"
+  highlight_dir:        "data/outputs/highlights"
